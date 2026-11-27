@@ -9,9 +9,21 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@solana-program/token": "^0.18.0",
+    "@solana-program/token-2022": "^0.20.1",
+    "@solana/kit": "^8.6.0",
+    "@solana/kit-plugin-rpc": "^0.23.0",
+    "@solana/kit-plugin-signer": "^0.23.0",
+    "@supabase/supabase-js": "^2.119.2",
+    "bip39": "^3.1.2",
+    "framer-motion": "^14.14.0",
+    "micro-ed25519-hdkey": "^0.1.2",
     "next": "16.4.6",
+    "paygate-to": "github:paygate-to/paygate-node",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "react-icons": "^5.7.0",
+    "react-toastify": "^11.2.0"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

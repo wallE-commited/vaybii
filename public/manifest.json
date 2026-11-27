@@ -1,0 +1,16 @@
+{
+  "short_name": "Msnipe",
+  "name": "Msnipe Trading Bot",
+  "icons": [
+    {
+      "src": "/alogo.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg"
+    }
+  ],
+  "start_url": "/",
+  "background_color": "#000000",
+  "display": "standalone",
+  "theme_color": "#36013F",
+  "description": "Automated Solana Copy Trading and Sniper Bot"
+}
