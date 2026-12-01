@@ -8,7 +8,7 @@ import {
 import { useWalletConnection } from "@/hooks/useWalletConnection";
 import { useSolBalance } from "@/hooks/useSolBalance";
 import { useSettings } from "@/context/SettingsContext";
-import { usePaperTrade } from "@/hooks/usePaperTrade";
+
 const WORKER_URL = process.env.NEXT_PUBLIC_WORKER_URL;
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -107,12 +107,11 @@ function TokenPicker({ token, onSelect, options, disabled }) {
 }
 
 export default function SwapModal({
-  isOpen, onClose, initialFrom, initialTo, onSuccess,
+  isOpen, onClose, initialFrom, initialTo, onSuccess, paperTrade,
 }) {
   const { isConnected, walletAddress } = useWalletConnection();
   const { balanceSol, loading: balanceLoading } = useSolBalance(walletAddress);
   const { minBalance } = useSettings();
-  const paperTrade = usePaperTrade();
   const belowMin = isConnected && !balanceLoading && balanceSol < minBalance;
   
   const allTokens = useMemo(() => {

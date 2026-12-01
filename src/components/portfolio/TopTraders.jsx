@@ -1,7 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import { motion } from "framer-motion";
-import { IoPeople, IoRefresh, IoAlertCircle, IoLogoTwitter } from "react-icons/io5";
+import {
+  IoPeople, IoRefresh, IoAlertCircle, IoLogoTwitter,
+  IoCopy, IoCheckmark,
+} from "react-icons/io5";
 import { fmtUsd, fmtPnl, shorten } from "@/lib/format";
 
 const SkeletonRow = () => (
@@ -17,6 +21,8 @@ const SkeletonRow = () => (
 );
 
 const TraderRow = ({ trader, index }) => {
+  const [copied, setCopied] = useState(false);
+
   const m = trader.metrics ?? {};
   const realized = m.realizedPnlUsd ?? 0;
   const unrealized = m.unrealizedPnlUsd ?? 0;
@@ -27,7 +33,12 @@ const TraderRow = ({ trader, index }) => {
   const display = trader.accountName || shorten(trader.accountAddress);
   const bestToken = m.bestPerformingToken;
 
-  // Gold / silver / bronze badge styles for ranks 1–3
+  const handleCopy = (e) => {
+    e.stopPropagation();
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
   const rankStyle =
     index === 0
       ? {
@@ -57,7 +68,6 @@ const TraderRow = ({ trader, index }) => {
       className="flex items-center gap-3 p-3 glass rounded-xl
                  hover:border-[var(--primary)]/30 transition-colors"
     >
-      {/* Rank — badge for top 3, plain #N for the rest */}
       {rankStyle ? (
         <div
           className={`w-6 h-6 rounded-full flex items-center justify-center
@@ -73,7 +83,6 @@ const TraderRow = ({ trader, index }) => {
         </div>
       )}
 
-      {/* Avatar — image → letter + token-logo bubble → letter */}
       {trader.accountLogoUrl ? (
         <img
           src={trader.accountLogoUrl}
@@ -102,12 +111,24 @@ const TraderRow = ({ trader, index }) => {
         </div>
       )}
 
-      {/* Identity */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <p className="text-sm font-semibold text-white truncate font-mono">
             {display}
           </p>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={`p-1 rounded transition-colors shrink-0 ${
+              copied
+                ? "text-[var(--success)]"
+                : "text-[var(--text-dim)] hover:text-white"
+            }`}
+            aria-label={copied ? "Copied" : "Copy address"}
+            title={copied ? "Copied" : "Copy address"}
+          >
+            {copied ? <IoCheckmark size={12} /> : <IoCopy size={12} />}
+          </button>
           {trader.accountTwitterUrl && (
             <a
               href={trader.accountTwitterUrl}
@@ -139,7 +160,6 @@ const TraderRow = ({ trader, index }) => {
         ) : null}
       </div>
 
-      {/* Stats */}
       <div className="flex items-center gap-3 sm:gap-4 text-xs shrink-0">
         <div className="text-right hidden lg:block">
           <p className="text-[10px] text-[var(--text-dim)]">Volume</p>
@@ -188,7 +208,6 @@ export default function TopTraders({
           <IoPeople className="text-[var(--primary)] text-lg" />
           <h2 className="text-base font-bold text-white">Top Traders</h2>
         </div>
-        
       </div>
 
       {loading && list.length === 0 ? (
@@ -215,11 +234,11 @@ export default function TopTraders({
       ) : (
         <div className="space-y-2">
           {list.map((trader, i) => (
-           <TraderRow
-  key={trader.accountAddress ?? `trader-${i}`}
-  trader={trader}
-  index={i}
-/>
+            <TraderRow
+              key={trader.accountAddress ?? `trader-${i}`}
+              trader={trader}
+              index={i}
+            />
           ))}
         </div>
       )}

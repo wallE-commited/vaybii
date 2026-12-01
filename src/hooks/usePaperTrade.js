@@ -1,34 +1,35 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { getSupabase } from "@/supabaseConfig";
+import { getAnonClient } from "@/supabaseConfig";
 import { useWalletConnection } from "@/hooks/useWalletConnection";
 
 const DEFAULT_BALANCE_USD = 10000;
 const PRICE_REFRESH_MS = 20000;
 const WORKER_URL = process.env.NEXT_PUBLIC_WORKER_URL;
-const STORAGE_KEY = "vaybii_paper_started";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 const STABLES = new Set([USDC_MINT, USDT_MINT]);
 
-export function usePaperTrade() {
+export function usePaperTrade({ scope = "simulation" } = {}) {
   const { walletAddress } = useWalletConnection();
   const [trades, setTrades] = useState([]);
   const [loading, setLoading] = useState(false);
   const [prices, setPrices] = useState({});
   const [started, setStarted] = useState(false);
 
+  const STORAGE_KEY = `vaybii_paper_started_${scope}`;
+
   useEffect(() => {
     try {
       if (localStorage.getItem(STORAGE_KEY) === "1") setStarted(true);
     } catch {}
-  }, []);
+  }, [STORAGE_KEY]);
 
   const fetchTrades = useCallback(async () => {
     if (!walletAddress) { setTrades([]); return; }
-    const supabase = getSupabase();
+    const supabase = getAnonClient();
     if (!supabase) return;
     setLoading(true);
     try {
@@ -36,6 +37,7 @@ export function usePaperTrade() {
         .from("paper_trades")
         .select("*")
         .eq("wallet_address", walletAddress)
+        .eq("scope", scope)
         .order("opened_at", { ascending: false });
       if (error) throw error;
       setTrades(data ?? []);
@@ -43,9 +45,9 @@ export function usePaperTrade() {
         setStarted(true);
         try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
       }
-    } catch (err) { console.warn("paper trades fetch:", err.message); }
+    } catch (err) { console.warn(`paper trades fetch (${scope}):`, err.message); }
     finally { setLoading(false); }
-  }, [walletAddress]);
+  }, [walletAddress, scope, STORAGE_KEY]);
 
   useEffect(() => { fetchTrades(); }, [fetchTrades]);
 
@@ -85,11 +87,11 @@ export function usePaperTrade() {
   const startAccount = useCallback(() => {
     setStarted(true);
     try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
-  }, []);
+  }, [STORAGE_KEY]);
 
   const openPosition = useCallback(async ({ mint, symbol, name, icon, decimals, entryPriceUsd, usdAmount }) => {
     if (!walletAddress || !entryPriceUsd || entryPriceUsd <= 0 || usdAmount <= 0) return null;
-    const supabase = getSupabase();
+    const supabase = getAnonClient();
     if (!supabase) return null;
     const tokenAmount = usdAmount / entryPriceUsd;
     const { data, error } = await supabase
@@ -101,6 +103,7 @@ export function usePaperTrade() {
         usd_spent: usdAmount,
         token_amount: tokenAmount,
         status: "open",
+        scope,
       })
       .select()
       .single();
@@ -111,24 +114,20 @@ export function usePaperTrade() {
       try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
     }
     return data;
-  }, [walletAddress, started]);
+  }, [walletAddress, started, scope, STORAGE_KEY]);
 
   const closePosition = useCallback(async (id) => {
     const trade = trades.find(t => t.id === id);
     if (!trade) return;
-    const supabase = getSupabase();
+    const supabase = getAnonClient();
     if (!supabase) return;
-
-    // Priority: admin override > live market price > entry price
     const exitPrice =
       trade.override_price_usd ??
       prices[trade.mint] ??
       trade.entry_price_usd;
-
     const usdReceived = trade.token_amount * exitPrice;
     const pnlUsd = usdReceived - trade.usd_spent;
     const pnlPct = trade.usd_spent > 0 ? (pnlUsd / trade.usd_spent) * 100 : 0;
-
     const { data } = await supabase
       .from("paper_trades")
       .update({
@@ -147,13 +146,17 @@ export function usePaperTrade() {
 
   const reset = useCallback(async () => {
     if (!walletAddress) return;
-    const supabase = getSupabase();
+    const supabase = getAnonClient();
     if (!supabase) return;
-    await supabase.from("paper_trades").delete().eq("wallet_address", walletAddress);
+    await supabase
+      .from("paper_trades")
+      .delete()
+      .eq("wallet_address", walletAddress)
+      .eq("scope", scope);
     setTrades([]);
     setStarted(false);
     try { localStorage.removeItem(STORAGE_KEY); } catch {}
-  }, [walletAddress]);
+  }, [walletAddress, scope, STORAGE_KEY]);
 
   const positions = trades.filter(t => t.status === "open").map(t => {
     const currentPrice = t.override_price_usd ?? prices[t.mint] ?? t.entry_price_usd;
@@ -169,7 +172,6 @@ export function usePaperTrade() {
   });
 
   const history = trades.filter(t => t.status === "closed");
-
   const totalInvested = positions.reduce((s, p) => s + p.usd_spent, 0);
   const totalCurrentValue = positions.reduce((s, p) => s + p.currentValue, 0);
   const realizedPnl = history.reduce((s, h) => s + (h.pnl_usd || 0), 0);
@@ -182,7 +184,7 @@ export function usePaperTrade() {
   const winRate = wins + losses > 0 ? (wins / (wins + losses)) * 100 : 0;
 
   return {
-    started, startAccount,
+    started, startAccount, scope,
     trades, positions, history, prices, loading,
     balanceUsd, totalPortfolio, unrealizedPnl: totalCurrentValue - totalInvested,
     realizedPnl, totalPnl, winRate, winCount: wins, lossCount: losses,

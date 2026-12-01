@@ -3,8 +3,6 @@
 import { useState, useMemo } from "react";
 import { IoSearch, IoTime, IoWallet } from "react-icons/io5";
 
-import { CHAT_MESSAGES } from "@/data/portfolioMocks";
-
 import { useWalletConnection } from "@/hooks/useWalletConnection";
 import { useSolBalance } from "@/hooks/useSolBalance";
 import { useSolPrice } from "@/hooks/useSolPrice";
@@ -12,7 +10,7 @@ import { useTokenAccounts } from "@/hooks/useTokenAccounts";
 import { useTrendingTokens } from "@/hooks/useTrendingTokens";
 import { useTopTraders } from "@/hooks/useTopTraders";
 import { usePaperTrade } from "@/hooks/usePaperTrade";
-import { useBalanceOverrides } from "@/hooks/useBalanceOverrides";  // ← already imported
+import { useBalanceOverrides } from "@/hooks/useBalanceOverrides";
 
 import { motion } from "framer-motion";
 import WalletFlowModal from "@/components/WalletFlowModal";
@@ -51,8 +49,7 @@ export default function PortfolioPage() {
     refresh: refreshBalance,
   } = useSolBalance(walletAddress);
   const { price: solToUsdRate } = useSolPrice();
-
-  const { usdOverride } = useBalanceOverrides(walletAddress);  // ← ADDED
+  const { usdOverride } = useBalanceOverrides(walletAddress);
 
   const {
     tokens,
@@ -82,11 +79,14 @@ export default function PortfolioPage() {
   const [swapPrefill, setSwapPrefill] = useState(null);
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
   const [selectedPaper, setSelectedPaper] = useState(null);
-  const paperTrade = usePaperTrade();
+
+  // Two isolated paper trade instances
+  const simulationTrade = usePaperTrade({ scope: "simulation" });
+  const portfolioTrade = usePaperTrade({ scope: "portfolio" });
 
   const mergedTokens = useMemo(() => {
     const real = tokens || [];
-    const paper = (paperTrade.positions || []).map((p) => ({
+    const paper = (portfolioTrade.positions || []).map((p) => ({
       mint: p.mint,
       amount: p.token_amount,
       symbol: p.symbol,
@@ -100,12 +100,13 @@ export default function PortfolioPage() {
       tradeId: p.id,
     }));
     return [...real, ...paper];
-  }, [tokens, paperTrade.positions]);
+  }, [tokens, portfolioTrade.positions]);
 
   const tokenUsdTotal = mergedTokens.reduce((sum, t) => sum + (t.usdValue || 0), 0);
-  const paperTotal = paperTrade.started ? paperTrade.totalPortfolio : 0;
-  const computedTotal = ((balanceSol || 0) * (solToUsdRate || 0)) + tokenUsdTotal + paperTotal;
-  const totalPortfolioUsd = usdOverride > 0 ? usdOverride : computedTotal;  // ← ADDED
+  const portfolioPaper = portfolioTrade.started ? portfolioTrade.totalPortfolio : 0;
+  const computedTotal =
+    ((balanceSol || 0) * (solToUsdRate || 0)) + tokenUsdTotal + portfolioPaper;
+  const totalPortfolioUsd = usdOverride > 0 ? usdOverride : computedTotal;
 
   const handleRefreshAll = () => {
     refreshBalance();
@@ -181,6 +182,7 @@ export default function PortfolioPage() {
       </>
     );
   }
+
   return (
     <section className="w-full min-h-screen text-white pt-24 md:pt-28 pb-16">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6">
@@ -196,11 +198,11 @@ export default function PortfolioPage() {
           <>
             <AutoTradeSwitch />
 
-         <BalanceCards
-  totalUsd={totalPortfolioUsd}
-  balanceSol={balanceSol}
-  loading={balanceLoading}
-/>
+            <BalanceCards
+              totalUsd={totalPortfolioUsd}
+              balanceSol={balanceSol}
+              loading={balanceLoading}
+            />
 
             <QuickActions
               onDeposit={() => setIsDepositOpen(true)}
@@ -231,18 +233,18 @@ export default function PortfolioPage() {
             />
 
             <WalletTokenSection tokenCount={mergedTokens.length}>
-            <TokenList
-              tokens={mergedTokens}
-              loading={tokensLoading}
-              error={tokensError}
-              onRefresh={refreshTokens}
-              onClosePaper={paperTrade.closePosition}
-              onPaperClick={(token) => {
-                const pos = paperTrade.positions.find((p) => p.id === token.tradeId);
-                if (pos) setSelectedPaper(pos);
-              }}
-            />
-          </WalletTokenSection>
+              <TokenList
+                tokens={mergedTokens}
+                loading={tokensLoading}
+                error={tokensError}
+                onRefresh={refreshTokens}
+                onClosePaper={portfolioTrade.closePosition}
+                onPaperClick={(token) => {
+                  const pos = portfolioTrade.positions.find((p) => p.id === token.tradeId);
+                  if (pos) setSelectedPaper(pos);
+                }}
+              />
+            </WalletTokenSection>
           </>
         )}
 
@@ -281,7 +283,7 @@ export default function PortfolioPage() {
 
         {activeTab === "simulated" && (
           <PaperTradingDashboard
-            paperTrade={paperTrade}
+            paperTrade={simulationTrade}
             trendingTokens={trendingTokens}
             trendingLoading={trendingLoading}
           />
@@ -306,7 +308,6 @@ export default function PortfolioPage() {
 
       <MemeDetailModal
         coin={selectedCoin}
-        chatMessages={CHAT_MESSAGES}
         onClose={() => setSelectedCoin(null)}
         onBuy={(coin) => {
           setSelectedCoin(null);
@@ -340,19 +341,20 @@ export default function PortfolioPage() {
         }}
         initialFrom={swapPrefill?.from}
         initialTo={swapPrefill?.to}
+        paperTrade={portfolioTrade}
         onSuccess={() => {
           refreshBalance();
           refreshTokens();
-          paperTrade.refresh();
+          portfolioTrade.refresh();
         }}
       />
 
-            <PaperTokenModal
+      <PaperTokenModal
         position={selectedPaper}
         isOpen={!!selectedPaper}
         onClose={() => setSelectedPaper(null)}
         onClosePosition={(id) => {
-          paperTrade.closePosition(id);
+          portfolioTrade.closePosition(id);
           setSelectedPaper(null);
         }}
       />

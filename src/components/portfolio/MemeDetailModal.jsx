@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import {
-  IoClose, IoPeople, IoChatbubbles, IoSend,
+  IoClose, IoPeople,
   IoArrowUpCircle, IoArrowDownCircle, IoAlertCircle,
 } from "react-icons/io5";
 import Sparkline from "./Sparkline";
@@ -12,10 +12,8 @@ import { useSolBalance } from "@/hooks/useSolBalance";
 import { useSettings } from "@/context/SettingsContext";
 import { fmtUsd, fmtPrice, shorten } from "@/lib/format";
 
-export default function MemeDetailModal({ coin, chatMessages = [], onClose, onBuy, onSell }) {
-  const [message, setMessage] = useState("");
+export default function MemeDetailModal({ coin, onClose, onBuy, onSell }) {
   const { holders, loading: holdersLoading } = useTokenHolders(coin?.id);
-
   const { isConnected, walletAddress } = useWalletConnection();
   const { balanceSol, loading: balanceLoading } = useSolBalance(walletAddress);
   const { minBalance } = useSettings();
@@ -117,44 +115,8 @@ export default function MemeDetailModal({ coin, chatMessages = [], onClose, onBu
               </div>
             )}
           </div>
-
-          <div>
-            <div className="flex items-center gap-2 mb-2">
-              <IoChatbubbles className="text-[var(--primary)]" />
-              <h3 className="text-sm font-semibold text-white">Live Chat</h3>
-            </div>
-            <div className="glass rounded-2xl p-3 space-y-2 max-h-40 overflow-y-auto">
-              {chatMessages.length === 0 ? (
-                <p className="text-xs text-[var(--text-dim)] text-center py-2">No messages yet</p>
-              ) : (
-                chatMessages.map((m) => (
-                  <div key={m.id} className="flex gap-2 text-xs">
-                    <span className="font-mono text-[var(--primary)] shrink-0">{m.user}</span>
-                    <span className="text-[var(--text-muted)] flex-1">{m.message}</span>
-                    <span className="text-[var(--text-dim)] shrink-0">{m.time}</span>
-                  </div>
-                ))
-              )}
-            </div>
-            <div className="flex items-center gap-2 mt-2">
-              <input
-                type="text"
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="Say something..."
-                className="flex-1 h-9 px-3 text-sm bg-transparent border border-[var(--border)] rounded-lg text-white outline-none focus:border-[var(--primary)]/60 transition-colors"
-              />
-              <button
-                className="p-2 bg-[var(--primary)] hover:brightness-110 rounded-lg text-white transition-all"
-                aria-label="Send"
-              >
-                <IoSend className="text-sm" />
-              </button>
-            </div>
-          </div>
         </div>
 
-        {/* Min balance hint above buy/sell */}
         {belowMin && (
           <div className="px-4 pb-1 flex items-center gap-2 text-xs text-[var(--danger)]">
             <IoAlertCircle className="text-base shrink-0" />
