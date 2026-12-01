@@ -4,7 +4,7 @@ export const PORTFOLIO_TABS = [
   { id: "overview", label: "Overview", icon: <IoStatsChart /> },
   { id: "trending", label: "Trending", icon: <IoTrendingUp /> },
   { id: "traders", label: "Top Traders", icon: <IoPeople /> },
-  { id: "simulated", label: "Simulated", icon: <IoRocket /> },
+  { id: "simulated", label: "Paper Trade", icon: <IoRocket /> },
   { id: "history", label: "History", icon: <IoTime /> },
 ];
 
