@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { useWalletConnection } from "@/hooks/useWalletConnection";
+import { useSolBalance } from "@/hooks/useSolBalance";
+import { useSettings } from "@/context/SettingsContext";
 import WalletFlowModal from "@/components/WalletFlowModal";
 import TokenSearchModal from "@/components/search/TokenSearchModal";
 
@@ -31,10 +33,12 @@ export default function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [walletError, setWalletError] = useState(false);
+  const [walletError, setWalletError] = useState("");
   const walletErrorTimeoutRef = useRef(null);
-
+  const [searchQuery, setSearchQuery] = useState("");
   const { isConnected, walletAddress, disconnect } = useWalletConnection();
+  const { balanceSol, loading: balanceLoading } = useSolBalance(walletAddress);
+  const { minBalance } = useSettings();
   const router = useRouter();
 
   useEffect(() => {
@@ -49,15 +53,45 @@ export default function Navbar() {
     };
   }, []);
 
-  const handleSearchClick = () => {
-    if (!isConnected) {
-      setWalletError(true);
-      if (walletErrorTimeoutRef.current) clearTimeout(walletErrorTimeoutRef.current);
-      walletErrorTimeoutRef.current = setTimeout(() => setWalletError(false), 3000);
-      return;
-    }
-    setIsSearchOpen(true);
+  const showWalletError = (msg) => {
+    setWalletError(msg);
+    if (walletErrorTimeoutRef.current) clearTimeout(walletErrorTimeoutRef.current);
+    walletErrorTimeoutRef.current = setTimeout(() => setWalletError(""), 3500);
   };
+
+ const handleSearchClick = () => {
+  if (!isConnected) return;
+  if (!balanceLoading && balanceSol < minBalance) return;
+  setIsSearchOpen(true);
+};
+
+// error fires only when the user starts typing
+const handleSearchChange = (e) => {
+  const v = e.target.value;
+  setSearchQuery(v);
+  if (v.length === 0) return;
+  if (!isConnected) {
+    showWalletError("Connect wallet to use this feature");
+    return;
+  }
+  if (!balanceLoading && balanceSol < minBalance) {
+    showWalletError(`You need at least ${minBalance} SOL in your wallet to search`);
+  }
+};
+
+const handleSearchKeyDown = (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (!isConnected) {
+    showWalletError("Connect wallet to use this feature");
+    return;
+  }
+  if (!balanceLoading && balanceSol < minBalance) {
+    showWalletError(`You need at least ${minBalance} SOL in your wallet to search`);
+    return;
+  }
+  setIsSearchOpen(true);
+};
 
   return (
     <>
@@ -78,7 +112,7 @@ export default function Navbar() {
             </div>
           </div>
 
-          {/* Search — tap to open token search modal */}
+          {/* Search */}
           <div className="relative">
             <motion.div
               whileTap={{ scale: 0.98 }}
@@ -86,20 +120,16 @@ export default function Navbar() {
             >
               <div className="searchBar">
                 <div className="searchLeft" aria-hidden="true"></div>
-                <input
-                  className="searchBox cursor-pointer"
-                  type="text"
-                  placeholder="Search tokens..."
-                  aria-label="Search tokens"
-                  readOnly
-                  onClick={handleSearchClick}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleSearchClick();
-                    }
-                  }}
-                />
+               <input
+  className="searchBox cursor-pointer"
+  type="text"
+  placeholder="Search tokens..."
+  aria-label="Search tokens"
+  value={searchQuery}
+  onChange={handleSearchChange}
+  onKeyDown={handleSearchKeyDown}
+  onClick={handleSearchClick}
+/>
                 <div className="searchIcon" aria-hidden="true">
                   <span className="cmd" />
                   <span>K</span>
@@ -107,7 +137,6 @@ export default function Navbar() {
               </div>
             </motion.div>
 
-            {/* Wallet-gate toast — absolutely positioned below the search bar */}
             <div className="absolute top-full left-0 right-0 mt-2 flex justify-center pointer-events-none z-[60]">
               <AnimatePresence>
                 {walletError && (
@@ -119,14 +148,14 @@ export default function Navbar() {
                     className="glass-strong rounded-lg px-3 py-2 text-xs text-[var(--danger)] whitespace-nowrap
                                border border-[rgba(255,92,92,0.35)] shadow-[0_4px_20px_rgba(0,0,0,0.4)]"
                   >
-                    Connect wallet to use this feature
+                    {walletError}
                   </motion.div>
                 )}
               </AnimatePresence>
             </div>
           </div>
 
-          {/* Desktop CTA — swaps between connect / connected */}
+          {/* Desktop CTA */}
           <div className="hidden md:flex items-center shrink-0">
             {!isConnected ? (
               <motion.button
@@ -261,7 +290,6 @@ export default function Navbar() {
         </AnimatePresence>
       </header>
 
-      {/* Modals rendered OUTSIDE <header> — avoids backdrop-filter clipping */}
       <WalletFlowModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} />
       <TokenSearchModal
         isOpen={isSearchOpen}

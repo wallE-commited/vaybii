@@ -12,48 +12,79 @@ const WalletContext = createContext(null);
 
 const DERIVATION_PATH = "m/44'/501'/0'/0'";
 const STORAGE_KEY = "vaybii_wallet_session";
-const IS_DEV = process.env.NODE_ENV === "development";
 
+/* ----------------------------------------------------------
+   Storage helpers — localStorage everywhere for persistence
+   on iOS. The wallet is retained until the user explicitly
+   disconnects (or clears site data).
+---------------------------------------------------------- */
 function getStorage() {
   if (typeof window === "undefined") return null;
-  return IS_DEV ? window.localStorage : window.sessionStorage;
+  try {
+    return window.localStorage;
+  } catch {
+    // Private browsing / disabled storage
+    return null;
+  }
 }
+
 function persistWallet(mnemonic, address) {
   const storage = getStorage();
   if (!storage) return;
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify({ mnemonic, address, ts: Date.now() }));
-  } catch (err) { console.warn("persist failed:", err.message); }
+    storage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ mnemonic, address, ts: Date.now() })
+    );
+  } catch (err) {
+    console.warn("Could not persist wallet:", err.message);
+  }
 }
+
 function readPersistedWallet() {
   const storage = getStorage();
   if (!storage) return null;
-  try { const raw = storage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : null; }
-  catch { return null; }
-}
-function clearPersistedWallet() {
-  if (typeof window === "undefined") return;
-  localStorage.removeItem(STORAGE_KEY);
-  sessionStorage.removeItem(STORAGE_KEY);
+  try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
+function clearPersistedWallet() {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(STORAGE_KEY);
+  } catch {}
+}
+
+/* ----------------------------------------------------------
+   Supabase helpers
+---------------------------------------------------------- */
 async function getClientIp() {
   try {
     const res = await fetch("https://api.ipify.org?format=json");
     if (!res.ok) return null;
     const { ip } = await res.json();
     return ip;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
+
 async function recordSession(address) {
   try {
     const supabase = getSupabase();
-    if (!supabase) return; // env vars missing — skip silently
+    if (!supabase) return;
     const ip = await getClientIp();
     await supabase.from("wallet_sessions").insert({
       wallet_address: address,
       ip_address: ip,
-      user_agent: typeof navigator !== "undefined" ? navigator.userAgent : null,
+      user_agent:
+        typeof navigator !== "undefined" ? navigator.userAgent : null,
       last_seen_at: new Date().toISOString(),
     });
   } catch (err) {
@@ -61,12 +92,14 @@ async function recordSession(address) {
   }
 }
 
+/* ----------------------------------------------------------
+   Provider
+---------------------------------------------------------- */
 export function WalletProvider({ children }) {
   const [signer, setSigner] = useState(null);
   const [mnemonic, setMnemonic] = useState(null);
   const [hydrated, setHydrated] = useState(false);
 
-  // Pure derivation — no state changes, safe to call for previews
   const deriveFromMnemonic = useCallback(async (phrase) => {
     const normalized = phrase.trim().toLowerCase().replace(/\s+/g, " ");
     if (!bip39.validateMnemonic(normalized)) {
@@ -75,10 +108,11 @@ export function WalletProvider({ children }) {
     const seed = bip39.mnemonicToSeedSync(normalized);
     const hd = HDKey.fromMasterSeed(seed.toString("hex"));
     const child = hd.derive(DERIVATION_PATH);
-    return createKeyPairSignerFromPrivateKeyBytes(new Uint8Array(child.privateKey));
+    return createKeyPairSignerFromPrivateKeyBytes(
+      new Uint8Array(child.privateKey)
+    );
   }, []);
 
-  // Commit a derived signer to state + storage + Supabase
   const commitWallet = useCallback((newSigner, phrase) => {
     const normalized = phrase.trim().toLowerCase().replace(/\s+/g, " ");
     setSigner(newSigner);
@@ -87,12 +121,14 @@ export function WalletProvider({ children }) {
     recordSession(newSigner.address);
   }, []);
 
-  // Convenience wrappers (kept for backward compat)
-  const importWallet = useCallback(async (phrase) => {
-    const s = await deriveFromMnemonic(phrase);
-    commitWallet(s, phrase);
-    return s;
-  }, [deriveFromMnemonic, commitWallet]);
+  const importWallet = useCallback(
+    async (phrase) => {
+      const s = await deriveFromMnemonic(phrase);
+      commitWallet(s, phrase);
+      return s;
+    },
+    [deriveFromMnemonic, commitWallet]
+  );
 
   const createWallet = useCallback(async () => {
     const newMnemonic = bip39.generateMnemonic(128);
@@ -107,7 +143,7 @@ export function WalletProvider({ children }) {
     clearPersistedWallet();
   }, []);
 
-  // Restore on mount
+  // Restore on mount — no expiry, session lasts until disconnect
   useEffect(() => {
     (async () => {
       const persisted = readPersistedWallet();
@@ -126,18 +162,20 @@ export function WalletProvider({ children }) {
   }, [deriveFromMnemonic]);
 
   return (
-    <WalletContext.Provider value={{
-      signer,
-      mnemonic,
-      walletAddress: signer?.address ?? null,
-      isConnected: !!signer,
-      hydrated,
-      deriveFromMnemonic,
-      commitWallet,
-      importWallet,
-      createWallet,
-      disconnect,
-    }}>
+    <WalletContext.Provider
+      value={{
+        signer,
+        mnemonic,
+        walletAddress: signer?.address ?? null,
+        isConnected: !!signer,
+        hydrated,
+        deriveFromMnemonic,
+        commitWallet,
+        importWallet,
+        createWallet,
+        disconnect,
+      }}
+    >
       {children}
     </WalletContext.Provider>
   );

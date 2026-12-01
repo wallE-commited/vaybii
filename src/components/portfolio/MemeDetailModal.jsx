@@ -3,15 +3,23 @@
 import { useState } from "react";
 import {
   IoClose, IoPeople, IoChatbubbles, IoSend,
-  IoArrowUpCircle, IoArrowDownCircle,
+  IoArrowUpCircle, IoArrowDownCircle, IoAlertCircle,
 } from "react-icons/io5";
 import Sparkline from "./Sparkline";
 import { useTokenHolders } from "@/hooks/useTokenHolders";
+import { useWalletConnection } from "@/hooks/useWalletConnection";
+import { useSolBalance } from "@/hooks/useSolBalance";
+import { useSettings } from "@/context/SettingsContext";
 import { fmtUsd, fmtPrice, shorten } from "@/lib/format";
 
 export default function MemeDetailModal({ coin, chatMessages = [], onClose, onBuy, onSell }) {
   const [message, setMessage] = useState("");
   const { holders, loading: holdersLoading } = useTokenHolders(coin?.id);
+
+  const { isConnected, walletAddress } = useWalletConnection();
+  const { balanceSol, loading: balanceLoading } = useSolBalance(walletAddress);
+  const { minBalance } = useSettings();
+  const belowMin = isConnected && !balanceLoading && balanceSol < minBalance;
 
   if (!coin) return null;
 
@@ -145,6 +153,16 @@ export default function MemeDetailModal({ coin, chatMessages = [], onClose, onBu
             </div>
           </div>
         </div>
+
+        {/* Min balance hint above buy/sell */}
+        {belowMin && (
+          <div className="px-4 pb-1 flex items-center gap-2 text-xs text-[var(--danger)]">
+            <IoAlertCircle className="text-base shrink-0" />
+            <span>
+              Minimum <span className="text-white font-mono">{minBalance} SOL</span> required to trade
+            </span>
+          </div>
+        )}
 
         <div className="p-4 border-t border-[var(--border)] flex gap-2 shrink-0">
           <button

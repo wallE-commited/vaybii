@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { IoSearch, IoTime } from "react-icons/io5";
+import { useState, useMemo } from "react";
+import { IoSearch, IoTime, IoWallet } from "react-icons/io5";
 
 import { CHAT_MESSAGES } from "@/data/portfolioMocks";
 
@@ -12,7 +12,10 @@ import { useTokenAccounts } from "@/hooks/useTokenAccounts";
 import { useTrendingTokens } from "@/hooks/useTrendingTokens";
 import { useTopTraders } from "@/hooks/useTopTraders";
 import { usePaperTrade } from "@/hooks/usePaperTrade";
+import { useBalanceOverrides } from "@/hooks/useBalanceOverrides";  // ← already imported
 
+import { motion } from "framer-motion";
+import WalletFlowModal from "@/components/WalletFlowModal";
 import AutoTradeSwitch from "@/components/portfolio/AutoTradeSwitch";
 import PaperTradingDashboard from "@/components/portfolio/PaperTradingDashboard";
 import SendModal from "@/components/modals/SendModal";
@@ -28,6 +31,7 @@ import MemeDetailModal from "@/components/portfolio/MemeDetailModal";
 import TokenSearchModal from "@/components/search/TokenSearchModal";
 import DepositModal from "@/components/modals/DepositModal";
 import SwapModal from "@/components/modals/SwapModal";
+import PaperTokenModal from "@/components/portfolio/PaperTokenModal";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const SOL_TOKEN = {
@@ -42,10 +46,14 @@ export default function PortfolioPage() {
   const { isConnected, walletAddress, hydrated, disconnect } = useWalletConnection();
   const {
     balanceSol,
+    isOverride,
     loading: balanceLoading,
     refresh: refreshBalance,
   } = useSolBalance(walletAddress);
   const { price: solToUsdRate } = useSolPrice();
+
+  const { usdOverride } = useBalanceOverrides(walletAddress);  // ← ADDED
+
   const {
     tokens,
     loading: tokensLoading,
@@ -72,8 +80,32 @@ export default function PortfolioPage() {
   const [isSendOpen, setIsSendOpen] = useState(false);
   const [isSwapOpen, setIsSwapOpen] = useState(false);
   const [swapPrefill, setSwapPrefill] = useState(null);
+  const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
+  const [selectedPaper, setSelectedPaper] = useState(null);
   const paperTrade = usePaperTrade();
-  const tokenUsdTotal = tokens.reduce((sum, t) => sum + (t.usdValue || 0), 0);
+
+  const mergedTokens = useMemo(() => {
+    const real = tokens || [];
+    const paper = (paperTrade.positions || []).map((p) => ({
+      mint: p.mint,
+      amount: p.token_amount,
+      symbol: p.symbol,
+      name: p.name,
+      icon: p.icon,
+      usdPrice: p.currentPrice,
+      usdValue: p.currentValue,
+      liquidity: p.liquidity,
+      mcap: p.mcap,
+      source: "paper",
+      tradeId: p.id,
+    }));
+    return [...real, ...paper];
+  }, [tokens, paperTrade.positions]);
+
+  const tokenUsdTotal = mergedTokens.reduce((sum, t) => sum + (t.usdValue || 0), 0);
+  const paperTotal = paperTrade.started ? paperTrade.totalPortfolio : 0;
+  const computedTotal = ((balanceSol || 0) * (solToUsdRate || 0)) + tokenUsdTotal + paperTotal;
+  const totalPortfolioUsd = usdOverride > 0 ? usdOverride : computedTotal;  // ← ADDED
 
   const handleRefreshAll = () => {
     refreshBalance();
@@ -92,19 +124,63 @@ export default function PortfolioPage() {
 
   if (!isConnected) {
     return (
-      <section className="w-full min-h-screen text-white pt-24 md:pt-28 pb-16">
-        <div className="max-w-md mx-auto px-4">
-          <div className="glass-strong rounded-3xl p-8 text-center space-y-4">
-            <h1 className="text-xl font-bold text-white">Wallet not connected</h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Connect a wallet to view your portfolio, balances, and positions.
-            </p>
+      <>
+        <section className="w-full min-h-screen text-white pt-24 md:pt-28 pb-16 flex items-center justify-center">
+          <div className="max-w-md mx-auto px-4">
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4 }}
+              className="glass-strong rounded-3xl p-8 text-center space-y-6"
+            >
+              <motion.div
+                animate={{ y: [-8, 8, -8] }}
+                transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+                className="w-20 h-20 mx-auto rounded-full bg-[var(--primary)]/15 border border-[var(--primary)]/30
+                           flex items-center justify-center
+                           shadow-[0_0_32px_rgba(87,54,255,0.35)]"
+              >
+                <IoWallet className="text-4xl text-[var(--primary)]" />
+              </motion.div>
+
+              <div className="space-y-2">
+                <h1 className="text-xl font-bold text-white">
+                  Wallet not connected
+                </h1>
+                <p className="text-sm text-[var(--text-muted)] leading-relaxed max-w-xs mx-auto">
+                  Connect your wallet to see your portfolio, track positions,
+                  and start sniping memecoins.
+                </p>
+              </div>
+
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => setIsWalletModalOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-2 py-3
+                           bg-[var(--primary)] text-white font-semibold rounded-xl
+                           shadow-[0_0_20px_rgba(87,54,255,0.45)]
+                           hover:shadow-[0_0_28px_rgba(87,54,255,0.65)]
+                           hover:brightness-110 transition-all"
+              >
+                <IoWallet />
+                Connect Wallet
+              </motion.button>
+
+              <p className="text-[11px] text-[var(--text-dim)] leading-relaxed">
+                Your keyphrase stays on this device. Vaybii is non-custodial.
+              </p>
+            </motion.div>
           </div>
-        </div>
-      </section>
+        </section>
+
+        <WalletFlowModal
+          isOpen={isWalletModalOpen}
+          onClose={() => setIsWalletModalOpen(false)}
+        />
+      </>
     );
   }
-
   return (
     <section className="w-full min-h-screen text-white pt-24 md:pt-28 pb-16">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6">
@@ -118,15 +194,13 @@ export default function PortfolioPage() {
 
         {activeTab === "overview" && (
           <>
-            {/* Auto Trade at the top of overview */}
             <AutoTradeSwitch />
 
-            <BalanceCards
-              balanceSol={balanceSol}
-              solToUsdRate={solToUsdRate}
-              loading={balanceLoading}
-              tokenUsdTotal={tokenUsdTotal}
-            />
+         <BalanceCards
+  totalUsd={totalPortfolioUsd}
+  balanceSol={balanceSol}
+  loading={balanceLoading}
+/>
 
             <QuickActions
               onDeposit={() => setIsDepositOpen(true)}
@@ -156,14 +230,19 @@ export default function PortfolioPage() {
               onSeeAll={() => setActiveTab("traders")}
             />
 
-            <WalletTokenSection tokenCount={tokens.length}>
-              <TokenList
-                tokens={tokens}
-                loading={tokensLoading}
-                error={tokensError}
-                onRefresh={refreshTokens}
-              />
-            </WalletTokenSection>
+            <WalletTokenSection tokenCount={mergedTokens.length}>
+            <TokenList
+              tokens={mergedTokens}
+              loading={tokensLoading}
+              error={tokensError}
+              onRefresh={refreshTokens}
+              onClosePaper={paperTrade.closePosition}
+              onPaperClick={(token) => {
+                const pos = paperTrade.positions.find((p) => p.id === token.tradeId);
+                if (pos) setSelectedPaper(pos);
+              }}
+            />
+          </WalletTokenSection>
           </>
         )}
 
@@ -201,12 +280,12 @@ export default function PortfolioPage() {
         )}
 
         {activeTab === "simulated" && (
-  <PaperTradingDashboard
-    paperTrade={paperTrade}
-    trendingTokens={trendingTokens}
-    trendingLoading={trendingLoading}
-  />
-)}
+          <PaperTradingDashboard
+            paperTrade={paperTrade}
+            trendingTokens={trendingTokens}
+            trendingLoading={trendingLoading}
+          />
+        )}
 
         {activeTab === "history" && (
           <div className="glass rounded-2xl p-8 text-center">
@@ -219,7 +298,6 @@ export default function PortfolioPage() {
         )}
       </div>
 
-      {/* ---------- Modals ---------- */}
       <TokenSearchModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
@@ -265,6 +343,17 @@ export default function PortfolioPage() {
         onSuccess={() => {
           refreshBalance();
           refreshTokens();
+          paperTrade.refresh();
+        }}
+      />
+
+            <PaperTokenModal
+        position={selectedPaper}
+        isOpen={!!selectedPaper}
+        onClose={() => setSelectedPaper(null)}
+        onClosePosition={(id) => {
+          paperTrade.closePosition(id);
+          setSelectedPaper(null);
         }}
       />
     </section>

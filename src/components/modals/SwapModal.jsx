@@ -5,7 +5,10 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   IoClose, IoSwapVertical, IoChevronDown, IoAlertCircle, IoCheckmarkCircle,
 } from "react-icons/io5";
-
+import { useWalletConnection } from "@/hooks/useWalletConnection";
+import { useSolBalance } from "@/hooks/useSolBalance";
+import { useSettings } from "@/context/SettingsContext";
+import { usePaperTrade } from "@/hooks/usePaperTrade";
 const WORKER_URL = process.env.NEXT_PUBLIC_WORKER_URL;
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -106,6 +109,12 @@ function TokenPicker({ token, onSelect, options, disabled }) {
 export default function SwapModal({
   isOpen, onClose, initialFrom, initialTo, onSuccess,
 }) {
+  const { isConnected, walletAddress } = useWalletConnection();
+  const { balanceSol, loading: balanceLoading } = useSolBalance(walletAddress);
+  const { minBalance } = useSettings();
+  const paperTrade = usePaperTrade();
+  const belowMin = isConnected && !balanceLoading && balanceSol < minBalance;
+  
   const allTokens = useMemo(() => {
     const extra = [normalizeToken(initialFrom), normalizeToken(initialTo)].filter(Boolean);
     const merged = [...COMMON_TOKENS];
@@ -189,27 +198,38 @@ export default function SwapModal({
     setQuoteStatus("idle");
   };
 
-  const handleConfirm = async () => {
-    if (!quote || swapStatus !== "idle") return;
-    setSwapStatus("signing");
-    setSwapError(null);
-    try {
-      if (MOCK_SIGNING) {
-        await new Promise((r) => setTimeout(r, 1400));
-        setSwapStatus("submitting");
-        await new Promise((r) => setTimeout(r, 1200));
-      }
-      setSwapStatus("success");
-      setTimeout(() => {
-        onSuccess?.({ fromToken, toToken, amount, outAmount });
-        handleClose();
-      }, 1200);
-    } catch (err) {
-      setSwapStatus("error");
-      setSwapError(err.message || "Swap failed");
-    }
-  };
+ const handleConfirm = async () => {
+  if (!quote || swapStatus !== "idle" || belowMin) return;
+  setSwapStatus("signing");
+  setSwapError(null);
+  try {
+    const spentUsd = parseFloat(amount) * (await paperTrade.getPrice(fromToken.mint));
+    const received = Number(quote.outAmount) / 10 ** toToken.decimals;
 
+    if (spentUsd > 0 && received > 0) {
+      const entryPrice = spentUsd / received;
+      await paperTrade.openPosition({
+        mint: toToken.mint,
+        symbol: toToken.symbol,
+        name: toToken.name,
+        icon: toToken.icon,
+        decimals: toToken.decimals,
+        entryPriceUsd: entryPrice,
+        usdAmount: spentUsd,
+      });
+    }
+
+    await new Promise((r) => setTimeout(r, 800));
+    setSwapStatus("success");
+    setTimeout(() => {
+      onSuccess?.({ fromToken, toToken, amount, outAmount });
+      handleClose();
+    }, 1200);
+  } catch (err) {
+    setSwapStatus("error");
+    setSwapError(err.message || "Swap failed");
+  }
+};
   const handleClose = () => {
     setAmount("");
     setQuote(null);
@@ -262,6 +282,21 @@ export default function SwapModal({
               </div>
             ) : (
               <div className="p-4 space-y-3">
+                {/* Min balance gate banner */}
+                {belowMin && (
+                  <div className="flex items-start gap-2 text-xs text-[var(--danger)] glass
+                                  border border-[rgba(255,92,92,0.35)] p-3 rounded-xl">
+                    <IoAlertCircle className="text-base shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold">Minimum balance required</p>
+                      <p className="text-[var(--text-muted)] mt-0.5">
+                        You need at least <span className="text-white font-mono">{minBalance} SOL</span> in your wallet to trade.
+                        Current: <span className="text-white font-mono">{balanceSol.toFixed(4)} SOL</span>
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="glass rounded-2xl p-3 space-y-2">
                   <p className="text-[10px] text-[var(--text-dim)] uppercase tracking-wide">From</p>
                   <div className="flex items-center gap-2">
@@ -339,6 +374,13 @@ export default function SwapModal({
                   </div>
                 )}
 
+                {/* Always-visible min balance reminder */}
+                {!belowMin && isConnected && (
+                  <div className="text-[11px] text-[var(--text-dim)] text-center">
+                    Minimum balance to trade: <span className="text-white font-mono">{minBalance} SOL</span>
+                  </div>
+                )}
+
                 {quoteStatus === "quoting" && (
                   <div className="text-center text-xs text-[var(--text-dim)] py-2">
                     Fetching quote…
@@ -372,7 +414,8 @@ export default function SwapModal({
                     quoteStatus !== "ready" ||
                     sameToken ||
                     swapStatus !== "idle" ||
-                    priceImpact > 15
+                    priceImpact > 15 ||
+                    belowMin
                   }
                   className="w-full py-3 bg-[var(--primary)] hover:brightness-110 disabled:opacity-40
                              disabled:cursor-not-allowed text-white font-bold rounded-xl transition-all
@@ -380,7 +423,8 @@ export default function SwapModal({
                 >
                   {swapStatus === "signing" && "Signing…"}
                   {swapStatus === "submitting" && "Submitting…"}
-                  {(swapStatus === "idle" || swapStatus === "error") && (
+                  {belowMin && swapStatus === "idle" && `Need ${minBalance} SOL to trade`}
+                  {(swapStatus === "idle" || swapStatus === "error") && !belowMin && (
                     priceImpact > 15 ? "Price impact too high" : "Confirm swap"
                   )}
                 </button>

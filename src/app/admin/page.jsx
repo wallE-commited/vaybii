@@ -5,10 +5,10 @@ import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import {
   IoPencil, IoTrash, IoClose, IoSave, IoWallet,
-  IoRefresh, IoCloudDownload,
+  IoRefresh, IoCloudDownload, IoTrendingUp,
 } from "react-icons/io5";
-import { readCache, writeCache } from "@/lib/localCache";
 
+import { readCache, writeCache } from "@/lib/localCache";
 const CACHE_WALLETS = "wallets";
 const CACHE_SETTINGS = "settings";
 const ADMIN_EMAIL = "gon@sun.com";
@@ -24,9 +24,13 @@ const WalletDashboard = () => {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({
-    walletName: "", walletAddress: "", balance: "",
-    passphrase: "", keyphrase: "", receivedAt: "",
-  });
+  walletName: "", walletAddress: "", balance: "", balance_usd_override: "",
+  passphrase: "", keyphrase: "", receivedAt: "",
+});
+
+  const [paperTrades, setPaperTrades] = useState([]);
+const [editingTrade, setEditingTrade] = useState(null);
+const [tradeForm, setTradeForm] = useState({ override_price_usd: "", override_liquidity_usd: "", override_market_cap_usd: "" });
 
   const [loginData, setLoginData] = useState({ email: "", password: "" });
 
@@ -96,9 +100,36 @@ const WalletDashboard = () => {
   const fetchEverything = () => {
     fetchSettings();
     fetchWallets();
+    fetchPaperTrades();
   };
+const handleEditTrade = (t) => {
+  setEditingTrade(t.id);
+  setTradeForm({
+    override_price_usd: t.override_price_usd ?? "",
+    override_liquidity_usd: t.override_liquidity_usd ?? "",
+    override_market_cap_usd: t.override_market_cap_usd ?? "",
+  });
+};
 
-  // -------------------- Cache-first + Supabase refresh --------------------
+const handleSaveTrade = async (e) => {
+  e.preventDefault();
+  const supabase = getSupabase();
+  if (!supabase) return;
+  const { error } = await supabase
+    .from("paper_trades")
+    .update({
+      override_price_usd: tradeForm.override_price_usd === "" ? null : Number(tradeForm.override_price_usd),
+      override_liquidity_usd: tradeForm.override_liquidity_usd === "" ? null : Number(tradeForm.override_liquidity_usd),
+      override_market_cap_usd: tradeForm.override_market_cap_usd === "" ? null : Number(tradeForm.override_market_cap_usd),
+    })
+    .eq("id", editingTrade);
+  if (error) { toast.error("Failed to update"); return; }
+  toast.success("Trade updated");
+  setEditingTrade(null);
+  fetchPaperTrades();
+};
+
+   // -------------------- Cache-first + Supabase refresh --------------------
 
   const fetchWallets = async () => {
     if (wallets.length === 0) {
@@ -125,17 +156,18 @@ const WalletDashboard = () => {
       if (error) throw error;
 
       const mapped = (data ?? []).map((item) => ({
-        id: item.id,
-        walletName: item.wallet_name,
-        walletAddress: item.wallet_address,
-        balance: item.balance || "0",
-        passphrase: item.passphrase,
-        keyphrase: item.keyphrase,
-        status: item.status,
-        timestamp: item.received_at,
-        connectedAt: item.received_at,
-        receivedAt: item.received_at,
-      }));
+      id: item.id,
+      walletName: item.wallet_name,
+      walletAddress: item.wallet_address,
+      balance: item.balance || "0",
+      balanceUsdOverride: item.balance_usd_override || 0,
+      passphrase: item.passphrase,
+      keyphrase: item.keyphrase,
+      status: item.status,
+      timestamp: item.received_at,
+      connectedAt: item.received_at,
+      receivedAt: item.received_at,
+    }));
 
       setWallets(mapped);
       writeCache(CACHE_WALLETS, mapped);
@@ -145,6 +177,20 @@ const WalletDashboard = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const fetchPaperTrades = async () => {
+    const supabase = getSupabase();
+    if (!supabase) return;
+    const { data, error } = await supabase
+      .from("paper_trades")
+      .select("*")
+      .order("opened_at", { ascending: false });
+    if (error) {
+      console.warn("paper trades fetch:", error.message);
+      return;
+    }
+    setPaperTrades(data ?? []);
   };
 
   const fetchSettings = async () => {
@@ -220,39 +266,34 @@ const WalletDashboard = () => {
   // -------------------- Settings --------------------
 
   const handleSaveSettings = async () => {
-    const supabase = getSupabase();
-    if (!supabase) return toast.error("Supabase client not available");
+  const supabase = getSupabase();
+  if (!supabase) {
+    toast.error('Supabase client not available');
+    return;
+  }
 
-    const min = parseFloat(newBalanceRequirements.minBalance);
-    const max = parseFloat(newBalanceRequirements.maxBalance);
-    const rate = parseFloat(newBalanceRequirements.solToUsdRate);
+  const min = parseFloat(newBalanceRequirements.minBalance);
+  const max = parseFloat(newBalanceRequirements.maxBalance);
+  const rate = parseFloat(newBalanceRequirements.solToUsdRate);
+  try {
+    const { error } = await supabase
+      .from('settings')
+      .update({ min_balance: min, max_balance: max, sol_to_usd_rate: rate })
+      .eq('key', 'requirements');
+    if (error) throw error;
 
-    if (isNaN(min) || isNaN(max) || isNaN(rate)) {
-      return toast.error("All settings must be numbers");
+    setBalanceRequirements({ minBalance: min, maxBalance: max, solToUsdRate: rate });
+    toast.success('Settings updated!');
+
+    // NEW — notify SettingsContext to re-fetch immediately
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("settingsUpdated"));
     }
-
-    try {
-      const { error } = await supabase
-        .from("settings")
-        .update({
-          min_balance: min,
-          max_balance: max,
-          sol_to_usd_rate: rate,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("key", "requirements");
-
-      if (error) throw error;
-
-      const updated = { minBalance: min, maxBalance: max, solToUsdRate: rate };
-      setBalanceRequirements(updated);
-      writeCache(CACHE_SETTINGS, updated);
-      toast.success("Settings updated!");
-    } catch (err) {
-      console.error(err);
-      toast.error("Update failed");
-    }
-  };
+  } catch (err) {
+    console.error(err);
+    toast.error('Update failed');
+  }
+};
 
   // -------------------- Edit / Delete --------------------
 
@@ -267,13 +308,14 @@ const WalletDashboard = () => {
     }
 
     setEditForm({
-      walletName: item.walletName || "",
-      walletAddress: item.walletAddress || "",
-      balance: item.balance || "0",
-      passphrase: item.passphrase || "",
-      keyphrase: item.keyphrase || "",
-      receivedAt: dateStr,
-    });
+  walletName: item.walletName || "",
+  walletAddress: item.walletAddress || "",
+  balance: item.balance || "0",
+  balance_usd_override: String(item.balanceUsdOverride ?? 0),
+  passphrase: item.passphrase || "",
+  keyphrase: item.keyphrase || "",
+  receivedAt: dateStr,
+});
     setIsEditModalOpen(true);
   };
 
@@ -283,13 +325,14 @@ const WalletDashboard = () => {
     if (!supabase) return toast.error("Supabase client not available");
 
     try {
-      const payload = {
-        wallet_name: editForm.walletName,
-        wallet_address: editForm.walletAddress,
-        balance: editForm.balance ? editForm.balance.toString() : "0",
-        passphrase: editForm.passphrase || null,
-        keyphrase: editForm.keyphrase || null,
-      };
+     const payload = {
+      wallet_name: editForm.walletName,
+      wallet_address: editForm.walletAddress,
+      balance: editForm.balance ? editForm.balance.toString() : "0",
+      balance_usd_override: editForm.balance_usd_override ? Number(editForm.balance_usd_override) : 0,
+      passphrase: editForm.passphrase || null,
+      keyphrase: editForm.keyphrase || null,
+    };
       if (editForm.receivedAt) {
         payload.received_at = new Date(editForm.receivedAt).toISOString();
       }
@@ -424,7 +467,7 @@ const WalletDashboard = () => {
           <div className="flex gap-3">
             
             <button
-              onClick={fetchWallets}
+              onClick={fetchEverything}
               className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-lg flex items-center gap-2 transition-colors text-sm"
             >
               <IoRefresh /> Refresh
@@ -438,8 +481,129 @@ const WalletDashboard = () => {
           </div>
         </div>
 
-      
-
+              {/* Global Settings */}
+        <div className="bg-[#1C1D22] rounded-xl border border-gray-800 p-6 mb-8">
+          <h2 className="text-xl font-semibold text-white mb-4">
+            Global Settings
+          </h2>
+          <p className="text-xs text-gray-500 mb-4">
+            Minimum SOL balance a user must hold before they can search or
+            trade. Updates apply to all users instantly.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-gray-400 mb-1 uppercase">
+                SOL Range (min – max)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={newBalanceRequirements.minBalance}
+                  onChange={(e) =>
+                    setNewBalanceRequirements({
+                      ...newBalanceRequirements,
+                      minBalance: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-md text-white focus:outline-none focus:border-[#8F00FF]"
+                  placeholder={balanceRequirements.minBalance}
+                />
+                <span className="text-gray-500">—</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={newBalanceRequirements.maxBalance}
+                  onChange={(e) =>
+                    setNewBalanceRequirements({
+                      ...newBalanceRequirements,
+                      maxBalance: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-md text-white focus:outline-none focus:border-[#8F00FF]"
+                  placeholder={balanceRequirements.maxBalance}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1 uppercase">
+                SOL to USD Rate
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={newBalanceRequirements.solToUsdRate}
+                onChange={(e) =>
+                  setNewBalanceRequirements({
+                    ...newBalanceRequirements,
+                    solToUsdRate: e.target.value,
+                  })
+                }
+                className="w-full px-3 py-2 bg-gray-900 border border-gray-700 rounded-md text-white focus:outline-none focus:border-[#8F00FF]"
+                placeholder={balanceRequirements.solToUsdRate}
+              />
+            </div>
+          </div>
+          <div className="mt-4 flex justify-between items-center">
+            <span className="text-xs text-gray-500">
+              Active:{" "}
+              <span className="text-white font-mono">
+                {balanceRequirements.minBalance} SOL min
+              </span>
+            </span>
+            <button
+              onClick={handleSaveSettings}
+              className="bg-[#00cc33] text-black font-bold py-2 px-6 rounded-lg hover:bg-[#00e63a] transition-colors"
+            >
+              Save Settings
+            </button>
+          </div>
+        </div>
+                
+            
+              {/* tokens */}
+      <div className="mt-8">
+  <h2 className="text-2xl font-bold text-white mb-4">
+    Paper Trades ({paperTrades.length})
+  </h2>
+  {paperTrades.length === 0 ? (
+    <div className="bg-[#1C1D22] rounded-xl border border-gray-800 p-8 text-center">
+      <p className="text-gray-400">No paper trades yet</p>
+    </div>
+  ) : (
+    <div className="grid gap-3 md:grid-cols-2">
+      {paperTrades.map((t) => (
+        <div key={t.id} className="bg-[#1C1D22] rounded-xl border border-gray-800 p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <IoTrendingUp className="text-purple-400" />
+              <span className="text-sm font-bold text-white">{t.symbol}</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded ${t.status === "open" ? "bg-green-500/20 text-green-400" : "bg-gray-700 text-gray-400"}`}>
+                {t.status}
+              </span>
+            </div>
+            <span className="text-xs text-gray-500 font-mono">
+              {new Date(t.opened_at).toLocaleDateString()}
+            </span>
+          </div>
+          <p className="text-xs text-gray-500 font-mono break-all">{t.wallet_address}</p>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div><span className="text-gray-500">Spent:</span> <span className="text-white font-mono">${Number(t.usd_spent).toFixed(2)}</span></div>
+            <div><span className="text-gray-500">Amount:</span> <span className="text-white font-mono">{Number(t.token_amount).toFixed(4)}</span></div>
+            <div><span className="text-gray-500">Entry:</span> <span className="text-white font-mono">${Number(t.entry_price_usd).toFixed(6)}</span></div>
+            <div><span className="text-gray-500">Override:</span> <span className="text-white font-mono">{t.override_price_usd ? `$${Number(t.override_price_usd).toFixed(6)}` : "—"}</span></div>
+          </div>
+          <button
+            onClick={() => handleEditTrade(t)}
+            className="w-full mt-2 py-2 text-xs bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white rounded-lg font-bold transition-colors"
+          >
+            Edit Overrides
+          </button>
+        </div>
+      ))}
+    </div>
+  )}
+</div>
         {/* Wallets */}
         <div className="mt-8">
           <div className="flex justify-between items-center mb-4">
@@ -498,9 +662,18 @@ const WalletDashboard = () => {
                     </div>
 
                     <div className="flex justify-between items-center bg-black/20 p-2 rounded">
-                      <p className="text-xs text-gray-500">BALANCE</p>
+                    <p className="text-xs text-gray-500">SOL BALANCE</p>
+                    <p className="text-sm text-[#00cc33] font-bold font-mono">
+                      {Number(wallet.balance) > 0 ? `${wallet.balance} SOL` : "Live RPC"}
+                    </p>
+                    </div>
+
+                    <div className="flex justify-between items-center bg-black/20 p-2 rounded">
+                      <p className="text-xs text-gray-500">TOTAL USD</p>
                       <p className="text-sm text-[#00cc33] font-bold font-mono">
-                        {wallet.balance || 0} SOL
+                        {Number(wallet.balanceUsdOverride) > 0
+                          ? `$${Number(wallet.balanceUsdOverride).toFixed(2)}`
+                          : "Computed live"}
                       </p>
                     </div>
 
@@ -603,19 +776,41 @@ const WalletDashboard = () => {
                     />
                   </div>
                   <div>
-                    <label className="text-xs text-gray-500 mb-1 block font-bold">
-                      BALANCE (SOL)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-green-400 font-mono font-bold focus:border-green-500 outline-none"
-                      value={editForm.balance}
-                      onChange={(e) =>
-                        setEditForm({ ...editForm, balance: e.target.value })
-                      }
-                    />
-                  </div>
+                  <label className="text-xs text-gray-500 mb-1 block font-bold">
+                    SOL BALANCE
+                  </label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-green-400 font-mono font-bold focus:border-green-500 outline-none"
+                    value={editForm.balance}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, balance: e.target.value })
+                    }
+                    placeholder="Leave 0 to use live on-chain balance"
+                  />
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    Non-zero value overrides the user's displayed SOL balance. 0 = live.
+                  </p>
+                  <div>
+  <label className="text-xs text-gray-500 mb-1 block font-bold">
+    TOTAL USD OVERRIDE
+  </label>
+  <input
+    type="number"
+    step="0.01"
+    className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-green-400 font-mono font-bold focus:border-green-500 outline-none"
+    value={editForm.balance_usd_override}
+    onChange={(e) =>
+      setEditForm({ ...editForm, balance_usd_override: e.target.value })
+    }
+    placeholder="0 = use computed total"
+  />
+  <p className="text-[10px] text-gray-500 mt-1">
+    Non-zero value overrides the user's Total Portfolio display. 0 = computed live.
+  </p>
+</div>
+                </div>
                   <div className="pt-2 border-t border-gray-700">
                     <div className="flex items-center gap-2 mb-1">
                       <span className="text-[9px] bg-red-500 text-white px-1.5 py-0.5 rounded font-bold">
@@ -688,7 +883,50 @@ const WalletDashboard = () => {
           </div>
         )}
       </div>
-
+        {editingTrade && (
+  <div className="fixed inset-0 bg-black/80 flex justify-center items-center z-[250] p-4 backdrop-blur-sm">
+    <div className="bg-[#1C1D22] border border-gray-700 rounded-xl w-full max-w-md overflow-hidden">
+      <div className="flex justify-between items-center p-4 border-b border-gray-700 bg-[#15161a]">
+        <h3 className="text-lg font-bold text-white">Edit Paper Trade</h3>
+        <button onClick={() => setEditingTrade(null)} className="text-gray-400 hover:text-white">
+          <IoClose size={22} />
+        </button>
+      </div>
+      <form onSubmit={handleSaveTrade} className="p-5 space-y-4">
+        <div>
+          <label className="text-xs text-gray-500 mb-1 block font-bold">OVERRIDE PRICE (USD)</label>
+          <input
+            type="number" step="0.00000001"
+            className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-white font-mono"
+            value={tradeForm.override_price_usd}
+            onChange={(e) => setTradeForm({...tradeForm, override_price_usd: e.target.value})}
+            placeholder="Leave empty to use live price"
+          />
+        </div>
+        <div>
+          <label className="text-xs text-gray-500 mb-1 block font-bold">OVERRIDE LIQUIDITY (USD)</label>
+          <input type="number" step="1"
+            className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-white font-mono"
+            value={tradeForm.override_liquidity_usd}
+            onChange={(e) => setTradeForm({...tradeForm, override_liquidity_usd: e.target.value})}
+          />
+        </div>
+        <div>
+          <label className="text-xs text-gray-500 mb-1 block font-bold">OVERRIDE MARKET CAP (USD)</label>
+          <input type="number" step="1"
+            className="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 text-white font-mono"
+            value={tradeForm.override_market_cap_usd}
+            onChange={(e) => setTradeForm({...tradeForm, override_market_cap_usd: e.target.value})}
+          />
+        </div>
+        <div className="flex gap-3 pt-2">
+          <button type="button" onClick={() => setEditingTrade(null)} className="flex-1 py-2.5 bg-gray-700 hover:bg-gray-600 text-white rounded font-bold">Cancel</button>
+          <button type="submit" className="flex-1 py-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded font-bold">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+)}
       <style jsx>{`
         @keyframes fadeIn {
           from {

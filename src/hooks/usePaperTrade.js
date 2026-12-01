@@ -1,201 +1,193 @@
 "use client";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { getSupabase } from "@/supabaseConfig";
+import { useWalletConnection } from "@/hooks/useWalletConnection";
 
-const STORAGE_KEY = "vaybii_paper_trade_v2"; // bumped from v1 to drop legacy state
 const DEFAULT_BALANCE_USD = 10000;
 const PRICE_REFRESH_MS = 20000;
 const WORKER_URL = process.env.NEXT_PUBLIC_WORKER_URL;
+const STORAGE_KEY = "vaybii_paper_started";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 const STABLES = new Set([USDC_MINT, USDT_MINT]);
 
-const defaultState = {
-  started: false,
-  balanceUsd: 0,
-  positions: [],
-  history: [],
-};
-
 export function usePaperTrade() {
-  const [state, setState] = useState(defaultState);
-  const [hydrated, setHydrated] = useState(false);
+  const { walletAddress } = useWalletConnection();
+  const [trades, setTrades] = useState([]);
+  const [loading, setLoading] = useState(false);
   const [prices, setPrices] = useState({});
-  const [pricingLoading, setPricingLoading] = useState(false);
-  const mountedRef = useRef(true);
+  const [started, setStarted] = useState(false);
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        setState({ ...defaultState, ...parsed });
-      }
+      if (localStorage.getItem(STORAGE_KEY) === "1") setStarted(true);
     } catch {}
-    setHydrated(true);
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
   }, []);
 
-  useEffect(() => {
-    if (!hydrated) return;
+  const fetchTrades = useCallback(async () => {
+    if (!walletAddress) { setTrades([]); return; }
+    const supabase = getSupabase();
+    if (!supabase) return;
+    setLoading(true);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {}
-  }, [state, hydrated]);
+      const { data, error } = await supabase
+        .from("paper_trades")
+        .select("*")
+        .eq("wallet_address", walletAddress)
+        .order("opened_at", { ascending: false });
+      if (error) throw error;
+      setTrades(data ?? []);
+      if ((data ?? []).length > 0) {
+        setStarted(true);
+        try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
+      }
+    } catch (err) { console.warn("paper trades fetch:", err.message); }
+    finally { setLoading(false); }
+  }, [walletAddress]);
+
+  useEffect(() => { fetchTrades(); }, [fetchTrades]);
+
+  const openMints = trades.filter(t => t.status === "open").map(t => t.mint);
 
   const fetchPrices = useCallback(async () => {
-    if (!WORKER_URL) return;
-    const mints = state.positions.map((p) => p.mint).filter(Boolean);
-    if (mints.length === 0) return;
-    setPricingLoading(true);
+    if (!openMints.length || !WORKER_URL) return;
     try {
-      const res = await fetch(`${WORKER_URL}/jupiter/price/v3?ids=${mints.join(",")}`);
+      const res = await fetch(`${WORKER_URL}/jupiter/price/v3?ids=${openMints.join(",")}`);
       if (!res.ok) return;
       const data = await res.json();
       const map = {};
-      for (const [mint, info] of Object.entries(data)) {
-        map[mint] = info.usdPrice ?? 0;
-      }
-      if (mountedRef.current) setPrices((prev) => ({ ...prev, ...map }));
-    } catch {} finally {
-      if (mountedRef.current) setPricingLoading(false);
-    }
-  }, [state.positions]);
+      for (const [mint, info] of Object.entries(data)) map[mint] = info.usdPrice ?? 0;
+      setPrices(map);
+    } catch {}
+  }, [openMints.join(",")]);
 
-  // Refresh prices whenever there are open positions
   useEffect(() => {
-    if (!hydrated || state.positions.length === 0) return;
+    if (!openMints.length) return;
     fetchPrices();
-    const timer = setInterval(fetchPrices, PRICE_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [hydrated, state.positions.length, fetchPrices]);
+    const id = setInterval(fetchPrices, PRICE_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [fetchPrices, openMints.length]);
 
   const getPrice = useCallback(async (mint) => {
     if (!mint) return 0;
     if (STABLES.has(mint)) return 1;
-    if (prices[mint] !== undefined && prices[mint] > 0) return prices[mint];
+    if (prices[mint] > 0) return prices[mint];
     if (!WORKER_URL) return 0;
     try {
       const res = await fetch(`${WORKER_URL}/jupiter/price/v3?ids=${mint}`);
-      if (!res.ok) return 0;
       const data = await res.json();
-      const price = data[mint]?.usdPrice ?? 0;
-      if (price > 0 && mountedRef.current) {
-        setPrices((p) => ({ ...p, [mint]: price }));
-      }
-      return price;
-    } catch {
-      return 0;
-    }
+      return data[mint]?.usdPrice ?? 0;
+    } catch { return 0; }
   }, [prices]);
 
   const startAccount = useCallback(() => {
-    setState((s) => {
-      if (s.started) return s;
-      return { ...s, started: true, balanceUsd: DEFAULT_BALANCE_USD };
-    });
+    setStarted(true);
+    try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
   }, []);
 
-  const openPosition = useCallback(({ mint, symbol, name, icon, decimals, entryPriceUsd, usdAmount }) => {
-    if (!entryPriceUsd || entryPriceUsd <= 0 || usdAmount <= 0) return false;
-    let success = false;
-    setState((s) => {
-      if (!s.started || usdAmount > s.balanceUsd) return s;
-      success = true;
-      const amount = usdAmount / entryPriceUsd;
-      const pos = {
-        id: `${mint}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        mint, symbol, name, icon, decimals,
-        entryPriceUsd,
-        usdSpent: usdAmount,
-        amount,
-        openedAt: Date.now(),
-      };
-      return {
-        ...s,
-        balanceUsd: s.balanceUsd - usdAmount,
-        positions: [pos, ...s.positions],
-      };
-    });
-    return success;
-  }, []);
+  const openPosition = useCallback(async ({ mint, symbol, name, icon, decimals, entryPriceUsd, usdAmount }) => {
+    if (!walletAddress || !entryPriceUsd || entryPriceUsd <= 0 || usdAmount <= 0) return null;
+    const supabase = getSupabase();
+    if (!supabase) return null;
+    const tokenAmount = usdAmount / entryPriceUsd;
+    const { data, error } = await supabase
+      .from("paper_trades")
+      .insert({
+        wallet_address: walletAddress, mint, symbol, name, icon,
+        decimals: decimals ?? 9,
+        entry_price_usd: entryPriceUsd,
+        usd_spent: usdAmount,
+        token_amount: tokenAmount,
+        status: "open",
+      })
+      .select()
+      .single();
+    if (error) { console.error("openPosition:", error); return null; }
+    setTrades(prev => [data, ...prev]);
+    if (!started) {
+      setStarted(true);
+      try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
+    }
+    return data;
+  }, [walletAddress, started]);
 
-  const closePosition = useCallback((id) => {
-    setState((s) => {
-      const pos = s.positions.find((p) => p.id === id);
-      if (!pos) return s;
-      const exitPriceUsd = prices[pos.mint] ?? pos.entryPriceUsd;
-      const usdReceived = pos.amount * exitPriceUsd;
-      const pnlUsd = usdReceived - pos.usdSpent;
-      const closed = {
-        ...pos,
-        exitPriceUsd,
-        usdReceived,
-        pnlUsd,
-        pnlPct: pos.usdSpent > 0 ? (pnlUsd / pos.usdSpent) * 100 : 0,
-        closedAt: Date.now(),
-      };
-      return {
-        ...s,
-        balanceUsd: s.balanceUsd + usdReceived,
-        positions: s.positions.filter((p) => p.id !== id),
-        history: [closed, ...s.history],
-      };
-    });
-  }, [prices]);
+  const closePosition = useCallback(async (id) => {
+    const trade = trades.find(t => t.id === id);
+    if (!trade) return;
+    const supabase = getSupabase();
+    if (!supabase) return;
 
-  const reset = useCallback(() => {
-    setState({
-      started: false,
-      balanceUsd: 0,
-      positions: [],
-      history: [],
-    });
-    setPrices({});
-  }, []);
+    // Priority: admin override > live market price > entry price
+    const exitPrice =
+      trade.override_price_usd ??
+      prices[trade.mint] ??
+      trade.entry_price_usd;
 
-  const positionsWithPnl = state.positions.map((p) => {
-    const currentPrice = prices[p.mint] ?? p.entryPriceUsd;
-    const currentValue = p.amount * currentPrice;
-    const pnlUsd = currentValue - p.usdSpent;
-    const pnlPct = p.usdSpent > 0 ? (pnlUsd / p.usdSpent) * 100 : 0;
-    return { ...p, currentPrice, currentValue, pnlUsd, pnlPct };
+    const usdReceived = trade.token_amount * exitPrice;
+    const pnlUsd = usdReceived - trade.usd_spent;
+    const pnlPct = trade.usd_spent > 0 ? (pnlUsd / trade.usd_spent) * 100 : 0;
+
+    const { data } = await supabase
+      .from("paper_trades")
+      .update({
+        status: "closed",
+        exit_price_usd: exitPrice,
+        usd_received: usdReceived,
+        pnl_usd: pnlUsd,
+        pnl_pct: pnlPct,
+        closed_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .select()
+      .single();
+    if (data) setTrades(prev => prev.map(t => t.id === id ? data : t));
+  }, [trades, prices]);
+
+  const reset = useCallback(async () => {
+    if (!walletAddress) return;
+    const supabase = getSupabase();
+    if (!supabase) return;
+    await supabase.from("paper_trades").delete().eq("wallet_address", walletAddress);
+    setTrades([]);
+    setStarted(false);
+    try { localStorage.removeItem(STORAGE_KEY); } catch {}
+  }, [walletAddress]);
+
+  const positions = trades.filter(t => t.status === "open").map(t => {
+    const currentPrice = t.override_price_usd ?? prices[t.mint] ?? t.entry_price_usd;
+    const currentValue = t.token_amount * currentPrice;
+    const pnlUsd = currentValue - t.usd_spent;
+    const pnlPct = t.usd_spent > 0 ? (pnlUsd / t.usd_spent) * 100 : 0;
+    return {
+      ...t,
+      currentPrice, currentValue, pnlUsd, pnlPct,
+      liquidity: t.override_liquidity_usd,
+      mcap: t.override_market_cap_usd,
+    };
   });
 
-  const totalInvested = positionsWithPnl.reduce((s, p) => s + p.usdSpent, 0);
-  const totalCurrentValue = positionsWithPnl.reduce((s, p) => s + p.currentValue, 0);
-  const unrealizedPnl = totalCurrentValue - totalInvested;
-  const realizedPnl = state.history.reduce((s, h) => s + h.pnlUsd, 0);
-  const totalPortfolio = state.started ? state.balanceUsd + totalCurrentValue : 0;
-  const totalPnl = state.started ? totalPortfolio - DEFAULT_BALANCE_USD : 0;
+  const history = trades.filter(t => t.status === "closed");
 
-  const wins = state.history.filter((h) => h.pnlUsd > 0).length;
-  const losses = state.history.filter((h) => h.pnlUsd < 0).length;
+  const totalInvested = positions.reduce((s, p) => s + p.usd_spent, 0);
+  const totalCurrentValue = positions.reduce((s, p) => s + p.currentValue, 0);
+  const realizedPnl = history.reduce((s, h) => s + (h.pnl_usd || 0), 0);
+  const usdReturnedFromCloses = history.reduce((s, h) => s + (h.usd_received || 0), 0);
+  const balanceUsd = DEFAULT_BALANCE_USD - totalInvested + usdReturnedFromCloses;
+  const totalPortfolio = balanceUsd + totalCurrentValue;
+  const totalPnl = totalPortfolio - DEFAULT_BALANCE_USD;
+  const wins = history.filter(h => (h.pnl_usd || 0) > 0).length;
+  const losses = history.filter(h => (h.pnl_usd || 0) < 0).length;
   const winRate = wins + losses > 0 ? (wins / (wins + losses)) * 100 : 0;
 
   return {
-    hydrated,
-    started: state.started,
-    balanceUsd: state.balanceUsd,
-    positions: positionsWithPnl,
-    history: state.history,
-    prices,
-    pricingLoading,
-    startAccount,
-    openPosition,
-    closePosition,
-    reset,
-    getPrice,
-    totalPortfolio,
-    unrealizedPnl,
-    realizedPnl,
-    totalPnl,
-    winRate,
-    winCount: wins,
-    lossCount: losses,
+    started, startAccount,
+    trades, positions, history, prices, loading,
+    balanceUsd, totalPortfolio, unrealizedPnl: totalCurrentValue - totalInvested,
+    realizedPnl, totalPnl, winRate, winCount: wins, lossCount: losses,
     startingBalance: DEFAULT_BALANCE_USD,
-    SOL_MINT,
+    openPosition, closePosition, reset, getPrice,
+    refresh: fetchTrades, SOL_MINT,
   };
 }
