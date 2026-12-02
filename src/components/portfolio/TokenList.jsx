@@ -78,14 +78,35 @@ const TokenRow = ({ token, index, onClosePaper, onPaperClick }) => {
             <p className="text-[11px] text-[var(--text-dim)]">No price</p>
           )}
           <div className="flex items-center justify-end gap-2 text-[10px] text-[var(--text-dim)]">
-            {token.mcap != null && <span>MC {fmtUsd(token.mcap)}</span>}
-            {token.liquidity != null && <span>L {fmtUsd(token.liquidity)}</span>}
-            {change != null && (
-              <span className={positive ? "text-[var(--success)]" : "text-[var(--danger)]"}>
-                {positive ? "+" : ""}{change.toFixed(1)}%
-              </span>
-            )}
-          </div>
+  {isPaper ? (
+    <>
+      {token.pnlUsd != null && (
+        <span
+          className={`font-semibold font-mono ${
+            token.pnlUsd >= 0 ? "text-[var(--success)]" : "text-[var(--danger)]"
+          }`}
+        >
+          {token.pnlUsd >= 0 ? "+" : "-"}{fmtUsd(Math.abs(token.pnlUsd))}
+        </span>
+      )}
+      {change != null && (
+        <span className={positive ? "text-[var(--success)]" : "text-[var(--danger)]"}>
+          {positive ? "+" : ""}{change.toFixed(2)}%
+        </span>
+      )}
+    </>
+  ) : (
+    <>
+      {token.mcap != null && <span>MC {fmtUsd(token.mcap)}</span>}
+      {token.liquidity != null && <span>L {fmtUsd(token.liquidity)}</span>}
+      {change != null && (
+        <span className={positive ? "text-[var(--success)]" : "text-[var(--danger)]"}>
+          {positive ? "+" : ""}{change.toFixed(1)}%
+        </span>
+      )}
+    </>
+  )}
+</div>
         </div>
 
         {isPaper && onClosePaper && (

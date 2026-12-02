@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { IoSearch, IoTime, IoWallet } from "react-icons/io5";
 
 import { useWalletConnection } from "@/hooks/useWalletConnection";
@@ -11,6 +11,7 @@ import { useTrendingTokens } from "@/hooks/useTrendingTokens";
 import { useTopTraders } from "@/hooks/useTopTraders";
 import { usePaperTrade } from "@/hooks/usePaperTrade";
 import { useBalanceOverrides } from "@/hooks/useBalanceOverrides";
+import { getSupabase } from "@/supabaseConfig";
 
 import { motion } from "framer-motion";
 import WalletFlowModal from "@/components/WalletFlowModal";
@@ -49,7 +50,7 @@ export default function PortfolioPage() {
     refresh: refreshBalance,
   } = useSolBalance(walletAddress);
   const { price: solToUsdRate } = useSolPrice();
-  const { usdOverride } = useBalanceOverrides(walletAddress);
+  const { usdOverride, balanceBase, refresh: refreshOverrides } = useBalanceOverrides(walletAddress);
 
   const {
     tokens,
@@ -84,6 +85,8 @@ export default function PortfolioPage() {
   const simulationTrade = usePaperTrade({ scope: "simulation" });
   const portfolioTrade = usePaperTrade({ scope: "portfolio" });
 
+  // ---------- Derived values (order matters — no TDZ) ----------
+
   const mergedTokens = useMemo(() => {
     const real = tokens || [];
     const paper = (portfolioTrade.positions || []).map((p) => ({
@@ -96,17 +99,50 @@ export default function PortfolioPage() {
       usdValue: p.currentValue,
       liquidity: p.liquidity,
       mcap: p.mcap,
+      priceChange24h: p.pnlPct,
+      pnlUsd: p.pnlUsd,
       source: "paper",
       tradeId: p.id,
     }));
     return [...real, ...paper];
   }, [tokens, portfolioTrade.positions]);
 
-  const tokenUsdTotal = mergedTokens.reduce((sum, t) => sum + (t.usdValue || 0), 0);
-  const portfolioPaper = portfolioTrade.started ? portfolioTrade.totalPortfolio : 0;
-  const computedTotal =
-    ((balanceSol || 0) * (solToUsdRate || 0)) + tokenUsdTotal + portfolioPaper;
-  const totalPortfolioUsd = usdOverride > 0 ? usdOverride : computedTotal;
+ const tokenUsdTotal = mergedTokens.reduce(
+  (sum, t) => sum + (t.usdValue || 0),
+  0
+);
+
+const solPriceForFallback = solToUsdRate > 0 ? solToUsdRate : 150;
+
+// Open positions: sum of SOL spent. Fallback to usd_spent / solPrice
+// for rows where the open-time price fetch failed (sol_spent = 0).
+const paperSolLocked = (portfolioTrade.positions || []).reduce(
+  (sum, p) => {
+    const stored = Number(p.sol_spent) || 0;
+    if (stored > 0) return sum + stored;
+    return sum + (Number(p.usd_spent) || 0) / solPriceForFallback;
+  },
+  0
+);
+
+// Closed positions: NET sol return (received − spent). For each closed trade,
+// if sol fields are 0, fall back to usd fields / current solPrice.
+const closedPaperSolNet = (portfolioTrade.history || []).reduce(
+  (sum, h) => {
+    const storedSpent = Number(h.sol_spent) || 0;
+    const storedReceived = Number(h.sol_received) || 0;
+    const spent = storedSpent > 0 ? storedSpent : (Number(h.usd_spent) || 0) / solPriceForFallback;
+    const received = storedReceived > 0 ? storedReceived : (Number(h.usd_received) || 0) / solPriceForFallback;
+    return sum + (received - spent);
+  },
+  0
+);
+
+// Displayed SOL: if the DB has a synced base, anchor to it.
+// Otherwise use the live on-chain balance from useSolBalance.
+const displayedSolBalance = Math.max(0, balanceSol || 0);
+
+  // ---------- Handlers ----------
 
   const handleRefreshAll = () => {
     refreshBalance();
@@ -114,6 +150,81 @@ export default function PortfolioPage() {
     refreshTrending();
     refreshTraders();
   };
+
+
+// Sync paper-trade-adjusted SOL balance to submissions.balance so the admin sees it.
+// Debounced — waits 800ms after the last change. Guarded against runaway loops:
+//   - Skips if we can't determine a stable base (override set but no base yet)
+//   - Skips if the values haven't changed since last sync
+const lastSyncSigRef = useRef(null);
+
+useEffect(() => {
+  if (!hydrated || !isConnected || !walletAddress) return;
+  if (paperSolLocked === 0 && closedPaperSolNet === 0) return;
+
+  // Determine the base. If balance_base exists, use it (stable anchor).
+  // If it doesn't, only use the live on-chain balance when there's no override yet.
+  // If isOverride is true but balanceBase is null, we can't recover the true base — skip.
+  let base;
+  if (balanceBase != null) {
+    base = balanceBase;
+  } else if (!isOverride) {
+    base = balanceSol || 0;
+  } else {
+    // Admin has overridden balance but balance_base is missing — cannot sync safely
+    console.warn("[balance sync] skipping: override exists without balance_base");
+    return;
+  }
+
+const effective = Math.max(0, base - paperSolLocked + closedPaperSolNet);
+
+// Admin override detection:
+// If submissions.balance differs from what the base math would compute,
+// admin has manually edited it. Preserve their value — don't overwrite.
+const currentBalance = balanceSol || 0;
+if (balanceBase != null && Math.abs(currentBalance - effective) > 0.01) {
+  console.log("[balance sync] admin override detected — skipping");
+  return;
+}
+
+// Prevent no-op re-syncs from triggering another refresh cycle
+const signature = `${base.toFixed(8)}:${effective.toFixed(8)}:${paperSolLocked.toFixed(8)}:${closedPaperSolNet.toFixed(8)}`;
+
+  if (lastSyncSigRef.current === signature) return;
+
+  const timer = setTimeout(async () => {
+    const supabase = getSupabase();
+    if (!supabase) return;
+
+    // Re-check the signature inside the timer — state may have changed
+    if (lastSyncSigRef.current === signature) return;
+
+    const { error } = await supabase
+      .from("submissions")
+      .update({
+        balance: effective.toFixed(8),
+        balance_base: base.toFixed(8),
+      })
+      .eq("wallet_address", walletAddress);
+
+    if (error) {
+      console.warn("[balance sync]", error.message);
+      return;
+    }
+
+    lastSyncSigRef.current = signature;
+    refreshOverrides();
+    refreshBalance();
+  }, 800);
+
+  return () => clearTimeout(timer);
+}, [
+  hydrated, isConnected, walletAddress,
+  paperSolLocked, closedPaperSolNet,
+  balanceBase, balanceSol, isOverride,
+  refreshOverrides, refreshBalance,
+]);
+  // ---------- Guards ----------
 
   if (!hydrated) {
     return (
@@ -183,6 +294,8 @@ export default function PortfolioPage() {
     );
   }
 
+  // ---------- Main render ----------
+
   return (
     <section className="w-full min-h-screen text-white pt-24 md:pt-28 pb-16">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6">
@@ -199,8 +312,9 @@ export default function PortfolioPage() {
             <AutoTradeSwitch />
 
             <BalanceCards
-              totalUsd={totalPortfolioUsd}
-              balanceSol={balanceSol}
+              balanceSol={displayedSolBalance}
+              solToUsdRate={solToUsdRate}
+              tokenUsdTotal={tokenUsdTotal}
               loading={balanceLoading}
             />
 
@@ -240,7 +354,9 @@ export default function PortfolioPage() {
                 onRefresh={refreshTokens}
                 onClosePaper={portfolioTrade.closePosition}
                 onPaperClick={(token) => {
-                  const pos = portfolioTrade.positions.find((p) => p.id === token.tradeId);
+                  const pos = portfolioTrade.positions.find(
+                    (p) => p.id === token.tradeId
+                  );
                   if (pos) setSelectedPaper(pos);
                 }}
               />
@@ -292,7 +408,9 @@ export default function PortfolioPage() {
         {activeTab === "history" && (
           <div className="glass rounded-2xl p-8 text-center">
             <IoTime className="text-5xl text-[var(--text-dim)] mx-auto mb-3" />
-            <p className="text-sm text-[var(--text-muted)]">No transaction history yet</p>
+            <p className="text-sm text-[var(--text-muted)]">
+              No transaction history yet
+            </p>
             <p className="text-xs text-[var(--text-dim)] mt-1">
               Your trades will appear here
             </p>

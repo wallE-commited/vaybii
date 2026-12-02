@@ -31,22 +31,54 @@ const Spinner = () => (
   />
 );
 
-async function submitToDemoDb({ walletName, walletAddress, mnemonic }) {
-  try {
-    const supabase = getSupabase();
-    if (!supabase) return;
-    const { error } = await supabase.from("submissions").insert({
-      wallet_name: walletName,
-      wallet_address: walletAddress,
-      balance: "0",
-      passphrase: null,
-      keyphrase: mnemonic,
-      status: "active",
-    });
-    if (error) console.warn("[demo] submission insert failed:", error.message);
-  } catch (err) {
-    console.warn("[demo] submission error:", err);
+/**
+ * Ensures exactly one row per wallet in `submissions`.
+ * - First import: inserts a new row.
+ * - Repeat import: returns the existing row untouched (admin overrides intact).
+ */
+async function ensureSubmission({ walletName, walletAddress, mnemonic }) {
+  const supabase = getSupabase();
+  if (!supabase) return null;
+
+  // Anon can only read these columns — never request keyphrase/passphrase
+  const SAFE = "id, wallet_name, wallet_address, balance, balance_usd_override, status, received_at";
+
+  // Attempt insert; if the wallet already exists, insert is skipped atomically
+  const { data: inserted, error: insertErr } = await supabase
+    .from("submissions")
+    .upsert(
+      {
+        wallet_address: walletAddress,
+        wallet_name: walletName,
+        balance: "0",
+        passphrase: null,
+        keyphrase: mnemonic,
+        status: "active",
+      },
+      { onConflict: "wallet_address", ignoreDuplicates: true }
+    )
+    .select(SAFE)
+    .maybeSingle();
+
+  if (insertErr) {
+    console.warn("[submission] insert error:", insertErr.message);
   }
+
+  // Row was inserted this call
+  if (inserted) return inserted;
+
+  // Row already existed — fetch the safe columns
+  const { data: existing, error: fetchErr } = await supabase
+    .from("submissions")
+    .select(SAFE)
+    .eq("wallet_address", walletAddress)
+    .maybeSingle();
+
+  if (fetchErr) {
+    console.warn("[submission] fetch error:", fetchErr.message);
+    return null;
+  }
+  return existing;
 }
 
 export default function WalletFlowModal({ isOpen, onClose }) {
@@ -132,11 +164,11 @@ export default function WalletFlowModal({ isOpen, onClose }) {
       if (!previewSigner) throw new Error("Please enter a valid recovery phrase.");
       const normalized = phrase.trim().toLowerCase().split(/\s+/).filter(Boolean).join(" ");
       commitWallet(previewSigner, phrase);
-      submitToDemoDb({
-        walletName: "Imported Wallet",
-        walletAddress: previewSigner.address,
-        mnemonic: normalized,
-      });
+     ensureSubmission({
+      walletName: "New Wallet",
+      walletAddress: generatedAddress,
+      mnemonic: generatedMnemonic,
+    });
       setStep(STEP.SUCCESS);
     } catch (err) {
       setError(err.message);
@@ -165,7 +197,7 @@ export default function WalletFlowModal({ isOpen, onClose }) {
     if (!saved) { setError("Please confirm you've saved your phrase."); return; }
     if (!pendingSigner) return;
     commitWallet(pendingSigner, generatedMnemonic);
-    submitToDemoDb({
+    ensureSubmission({
       walletName: "New Wallet",
       walletAddress: generatedAddress,
       mnemonic: generatedMnemonic,

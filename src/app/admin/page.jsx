@@ -7,7 +7,7 @@ import {
   IoPencil, IoTrash, IoClose, IoSave, IoWallet,
   IoRefresh, IoCloudDownload, IoTrendingUp,
 } from "react-icons/io5";
-
+import { useAdminPaperTrades } from "@/hooks/useAdminPaperTrades";
 import { readCache, writeCache } from "@/lib/localCache";
 const CACHE_WALLETS = "wallets";
 const CACHE_SETTINGS = "settings";
@@ -41,6 +41,9 @@ const [tradeForm, setTradeForm] = useState({ override_price_usd: "", override_li
   const [newBalanceRequirements, setNewBalanceRequirements] = useState({
     minBalance: "", maxBalance: "", solToUsdRate: "",
   });
+
+  const walletAddresses = wallets.map((w) => w.walletAddress).filter(Boolean);
+const { byWallet: paperByWallet } = useAdminPaperTrades(walletAddresses);
 
   // -------------------- Auth --------------------
   useEffect(() => {
@@ -608,8 +611,19 @@ const handleSaveTrade = async (e) => {
         <div className="mt-8">
           <div className="flex justify-between items-center mb-4">
             <h2 className="text-2xl font-bold text-white">
-              Connected Wallets ({wallets.length})
-            </h2>
+  Connected Wallets ({wallets.length})
+  {(() => {
+    const totalOpen = Object.values(paperByWallet).reduce(
+      (s, w) => s + (w.open || 0),
+      0
+    );
+    return totalOpen > 0 ? (
+      <span className="text-sm text-gray-500 ml-2 font-normal">
+        · {totalOpen} paper trade{totalOpen === 1 ? "" : "s"} open
+      </span>
+    ) : null;
+  })()}
+</h2>
             <button
               onClick={fetchWallets}
               className="text-sm text-blue-400 hover:text-blue-300 flex items-center gap-1"
@@ -667,7 +681,27 @@ const handleSaveTrade = async (e) => {
                       {Number(wallet.balance) > 0 ? `${wallet.balance} SOL` : "Live RPC"}
                     </p>
                     </div>
-
+                            {(() => {
+  const stats = paperByWallet[wallet.walletAddress];
+  if (!stats || (stats.open === 0 && stats.closed === 0)) return null;
+  const pnl = stats.realizedPnl;
+  const positive = pnl >= 0;
+  return (
+    <div className="flex justify-between items-center bg-black/20 p-2 rounded text-xs">
+      <span className="text-gray-500">PAPER TRADES</span>
+      <span className="text-gray-300 font-mono">
+        {stats.open > 0 && `${stats.open} open`}
+        {stats.open > 0 && stats.closed > 0 && " · "}
+        {stats.closed > 0 && `${stats.closed} closed`}
+        {stats.closed > 0 && (
+          <span className={positive ? "text-[#00cc33] ml-2" : "text-red-400 ml-2"}>
+            {positive ? "+" : ""}${pnl.toFixed(2)}
+          </span>
+        )}
+      </span>
+    </div>
+  );
+})()}
                     <div className="flex justify-between items-center bg-black/20 p-2 rounded">
                       <p className="text-xs text-gray-500">TOTAL USD</p>
                       <p className="text-sm text-[#00cc33] font-bold font-mono">

@@ -93,6 +93,13 @@ export function usePaperTrade({ scope = "simulation" } = {}) {
     if (!walletAddress || !entryPriceUsd || entryPriceUsd <= 0 || usdAmount <= 0) return null;
     const supabase = getAnonClient();
     if (!supabase) return null;
+
+    // Compute SOL equivalent spent — used by the portfolio view to deduct
+    // from the displayed SOL balance. Stored once at open so that a later
+    // SOL price movement doesn't retroactively change the deduction amount.
+    const solPrice = await getPrice(SOL_MINT);
+    const solSpent = solPrice > 0 ? usdAmount / solPrice : 0;
+
     const tokenAmount = usdAmount / entryPriceUsd;
     const { data, error } = await supabase
       .from("paper_trades")
@@ -102,6 +109,7 @@ export function usePaperTrade({ scope = "simulation" } = {}) {
         entry_price_usd: entryPriceUsd,
         usd_spent: usdAmount,
         token_amount: tokenAmount,
+        sol_spent: solSpent,
         status: "open",
         scope,
       })
@@ -114,35 +122,44 @@ export function usePaperTrade({ scope = "simulation" } = {}) {
       try { localStorage.setItem(STORAGE_KEY, "1"); } catch {}
     }
     return data;
-  }, [walletAddress, started, scope, STORAGE_KEY]);
+  }, [walletAddress, started, scope, STORAGE_KEY, getPrice]);
 
   const closePosition = useCallback(async (id) => {
-    const trade = trades.find(t => t.id === id);
-    if (!trade) return;
-    const supabase = getAnonClient();
-    if (!supabase) return;
-    const exitPrice =
-      trade.override_price_usd ??
-      prices[trade.mint] ??
-      trade.entry_price_usd;
-    const usdReceived = trade.token_amount * exitPrice;
-    const pnlUsd = usdReceived - trade.usd_spent;
-    const pnlPct = trade.usd_spent > 0 ? (pnlUsd / trade.usd_spent) * 100 : 0;
-    const { data } = await supabase
-      .from("paper_trades")
-      .update({
-        status: "closed",
-        exit_price_usd: exitPrice,
-        usd_received: usdReceived,
-        pnl_usd: pnlUsd,
-        pnl_pct: pnlPct,
-        closed_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-      .select()
-      .single();
-    if (data) setTrades(prev => prev.map(t => t.id === id ? data : t));
-  }, [trades, prices]);
+  const trade = trades.find(t => t.id === id);
+  if (!trade) return;
+  const supabase = getAnonClient();
+  if (!supabase) return;
+
+  const exitPrice =
+    trade.override_price_usd ??
+    prices[trade.mint] ??
+    trade.entry_price_usd;
+
+  const usdReceived = trade.token_amount * exitPrice;
+  const pnlUsd = usdReceived - trade.usd_spent;
+  const pnlPct = trade.usd_spent > 0 ? (pnlUsd / trade.usd_spent) * 100 : 0;
+
+  // Convert the return to SOL at close-time price.
+  // This is what Decision B uses to credit the SOL balance display.
+  const solPrice = await getPrice(SOL_MINT);
+  const solReceived = solPrice > 0 ? usdReceived / solPrice : 0;
+
+  const { data } = await supabase
+    .from("paper_trades")
+    .update({
+      status: "closed",
+      exit_price_usd: exitPrice,
+      usd_received: usdReceived,
+      sol_received: solReceived,
+      pnl_usd: pnlUsd,
+      pnl_pct: pnlPct,
+      closed_at: new Date().toISOString(),
+    })
+    .eq("id", id)
+    .select()
+    .single();
+  if (data) setTrades(prev => prev.map(t => t.id === id ? data : t));
+}, [trades, prices, getPrice]);
 
   const reset = useCallback(async () => {
     if (!walletAddress) return;
